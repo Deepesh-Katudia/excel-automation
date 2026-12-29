@@ -24,26 +24,24 @@ def norm(s: str) -> str:
 
 def filter_columns(df: pd.DataFrame, wanted_norm: list[str]) -> pd.DataFrame:
     """Return the rows below the best-matching header row, limited to allowed columns."""
+    # Blank headers normalise to "", so "" must never count as an allowed column.
+    wanted = set(wanted_norm) - {""}
     best_idx = -1
     best_score = -1
 
     for i in range(min(HEADER_SEARCH_ROWS, len(df))):
-        vals = [str(v) for v in df.iloc[i].tolist()]
-        score = sum(1 for v in vals if norm(v) in wanted_norm)
+        score = sum(1 for v in df.iloc[i] if norm(v) in wanted)
         if score > best_score:
             best_idx, best_score = i, score
 
     if best_idx < 0:
         raise ValueError("Could not find header row matching allow-list")
 
-    header_vals = [str(v) for v in df.iloc[best_idx].tolist()]
-    body = df.iloc[best_idx + 1 :].reset_index(drop=True)
-    body.columns = header_vals
-
-    nm = {c: norm(c) for c in body.columns}
-    keep = [c for c in body.columns if nm[c] in wanted_norm]
-
+    # Select by position: header names can repeat.
+    headers = [str(v) for v in df.iloc[best_idx]]
+    keep = [i for i, header in enumerate(headers) if norm(header) in wanted]
     if not keep:
         raise ValueError("No matching columns found")
 
-    return body[keep]
+    body = df.iloc[best_idx + 1 :, keep].reset_index(drop=True)
+    return body.set_axis([headers[i] for i in keep], axis=1)
