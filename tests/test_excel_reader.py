@@ -69,6 +69,11 @@ def test_reads_xlsb():
     assert [value for value in data_row if value][:3] == ["String", "1", "1.1"]
 
 
+def test_reads_xlsx_with_unusual_internal_layout():
+    result = rows((FIXTURES / "minimal_package.xlsx").read_bytes())
+    assert any("4894831" in row for row in result)
+
+
 def test_xls_dates_are_readable_text():
     book = xlwt.Workbook()
     style = xlwt.easyxf(num_format_str="DD/MM/YYYY")

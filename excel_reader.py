@@ -94,23 +94,26 @@ def decode_text(content: bytes) -> str:
 def _detect_zip_format(content: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            names = {name.lower().replace("\\", "/") for name in archive.namelist()}
-            is_encrypted_ods = (
-                "META-INF/manifest.xml" in archive.namelist()
-                and b"encryption-data" in archive.read("META-INF/manifest.xml")
-            )
-    except zipfile.BadZipFile as error:
+            parts = {name.lower(): name for name in archive.namelist()}
+            office_types = _read_part(archive, parts, "[content_types].xml")
+            ods_manifest = _read_part(archive, parts, "meta-inf/manifest.xml")
+    except Exception as error:  # a damaged zip can fail in several ways
         raise UnreadableFileError("The file is damaged. Open it in Excel and save it again.") from error
 
-    if is_encrypted_ods:
+    if b"encryption-data" in ods_manifest:
         raise UnreadableFileError(PASSWORD_MESSAGE)
-    if "xl/workbook.bin" in names:
+    # Some exporters use unusual part names, others omit content types, so accept either sign
+    if b"ms-excel.sheet.binary" in office_types or "xl/workbook.bin" in parts:
         return "xlsb"
-    if any(name.startswith("xl/") for name in names):
+    if b"spreadsheetml" in office_types or any(name.startswith("xl/") for name in parts):
         return "xlsx"
-    if "content.xml" in names:
+    if "content.xml" in parts:
         return "ods"
     raise UnreadableFileError("This is not a spreadsheet.")
+
+
+def _read_part(archive: zipfile.ZipFile, parts: dict[str, str], name: str) -> bytes:
+    return archive.read(parts[name]).lower() if name in parts else b""
 
 
 def _read_binary(content: bytes, engines: tuple[str, ...]) -> pd.DataFrame:
