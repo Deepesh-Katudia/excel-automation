@@ -7,6 +7,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from column_filter import filter_columns, norm
+from excel_reader import read_workbook
 from whatsapp import send_to_whatsapp
 
 # =========================
@@ -23,6 +24,11 @@ st.set_page_config(
     page_icon="📊",
     layout="centered"
 )
+
+UPLOAD_TYPES = [
+    "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "xltm",
+    "ods", "csv", "tsv", "txt", "xml", "htm", "html",
+]
 
 # =========================
 # Environment variables
@@ -76,18 +82,8 @@ def save_allowed_columns(cols: list[str]):
 # =========================
 # Excel Processing
 # =========================
-def process_excel(file_bytes: bytes, wanted_norm: list[str], file_ext: str) -> pd.DataFrame:
-    bio = io.BytesIO(file_bytes)
-
-    if file_ext == "csv":
-        df = pd.read_csv(bio, dtype=str, header=None)
-    else:
-        engine = "xlrd" if file_ext == "xls" else "openpyxl"
-        df = pd.read_excel(bio, dtype=str, engine=engine, header=None)
-
-    df = df.fillna("")
-
-    return filter_columns(df, wanted_norm)
+def process_excel(file_bytes: bytes, wanted_norm: list[str]) -> pd.DataFrame:
+    return filter_columns(read_workbook(file_bytes), wanted_norm)
 
 # =========================
 # UI
@@ -168,7 +164,7 @@ if not selected_sender:
 # -------- File Upload --------
 uploaded_files = st.file_uploader(
     "Select Excel Files",
-    type=["xlsx", "xls", "csv"],
+    type=UPLOAD_TYPES,
     accept_multiple_files=True
 )
 
@@ -191,9 +187,7 @@ if st.button("📤 Upload & Send to WhatsApp", type="primary", use_container_wid
         try:
             for uploaded_file in uploaded_files:
                 file_bytes = uploaded_file.read()
-                file_ext = uploaded_file.name.rsplit(".", 1)[-1].lower()
-
-                filtered_df = process_excel(file_bytes, WANTED_NORM, file_ext)
+                filtered_df = process_excel(file_bytes, WANTED_NORM)
 
                 output = io.BytesIO()
                 filtered_df.to_excel(output, index=False, engine="openpyxl")

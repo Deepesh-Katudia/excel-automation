@@ -23,7 +23,7 @@ def upload_and_send(app, *files):
 
 @pytest.mark.parametrize(
     "name, content",
-    [("a.xls", make_xls()), ("a.xlsx", make_xlsx()), ("a.csv", make_text())],
+    [("a.xls", make_xls()), ("a.xlsx", make_xlsx()), ("a.csv", make_text()), ("a.xls", make_text(sep="\t"))],
 )
 def test_uploaded_file_is_filtered_and_sent(app, wasender, name, content):
     upload_and_send(app, (name, content))
