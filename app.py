@@ -1,10 +1,13 @@
-import streamlit as st
-import os
 import io
-import pandas as pd
+import logging
+import os
 import time
+from pathlib import Path
+
 import boto3
+import streamlit as st
 from botocore.exceptions import ClientError
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from column_filter import filter_columns, norm
 from excel_reader import read_workbook
@@ -25,6 +28,10 @@ st.set_page_config(
     layout="centered"
 )
 
+logger = logging.getLogger(__name__)
+
+# WasenderAPI allows one message every 5 seconds when account protection is on
+SECONDS_BETWEEN_MESSAGES = 7
 UPLOAD_TYPES = [
     "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "xltm",
     "ods", "csv", "tsv", "txt", "xml", "htm", "html",
@@ -82,8 +89,45 @@ def save_allowed_columns(cols: list[str]):
 # =========================
 # Excel Processing
 # =========================
-def process_excel(file_bytes: bytes, wanted_norm: list[str]) -> pd.DataFrame:
-    return filter_columns(read_workbook(file_bytes), wanted_norm)
+def process_excel(file_bytes: bytes, wanted_norm: list[str]) -> bytes:
+    """Return a new .xlsx holding only the allowed columns."""
+    filtered = filter_columns(read_workbook(file_bytes), wanted_norm)
+    # Old files can contain control characters that .xlsx does not allow
+    cleaned = filtered.map(remove_illegal_characters)
+    cleaned.columns = [remove_illegal_characters(name) for name in filtered.columns]
+
+    output = io.BytesIO()
+    cleaned.to_excel(output, index=False, engine="openpyxl")
+    return output.getvalue()
+
+
+def remove_illegal_characters(value: str) -> str:
+    return ILLEGAL_CHARACTERS_RE.sub("", str(value))
+
+
+def send_files(files, new_names: dict, wanted_norm: list[str], sender: dict):
+    """Send each file. A file that fails is reported and the rest still go out."""
+    sent = 0
+    has_messaged = False
+
+    for file in files:
+        filename = (new_names[file.file_id].strip() or Path(file.name).stem) + ".xlsx"
+        try:
+            with st.spinner(f"Sending {filename}..."):
+                workbook = process_excel(file.getvalue(), wanted_norm)
+                if has_messaged:
+                    time.sleep(SECONDS_BETWEEN_MESSAGES)
+                has_messaged = True
+                send_to_whatsapp(workbook, filename, sender)
+        except Exception as e:
+            logger.exception("Could not send an uploaded file")
+            st.error(f"❌ {file.name}: {e}")
+        else:
+            sent += 1
+            st.success(f"✅ Sent: {filename} → {sender['label']}")
+
+    if sent < len(files):
+        st.warning(f"⚠️ Sent {sent} of {len(files)} files. See the errors above.")
 
 # =========================
 # UI
@@ -168,15 +212,16 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True
 )
 
-rename_map = {}
+new_names = {}
 
 if uploaded_files:
     st.write("### Rename files (optional)")
     for file in uploaded_files:
-        rename_map[file.name] = st.text_input(
+        # file_id, not the name: two uploads can share a name
+        new_names[file.file_id] = st.text_input(
             f"Rename for {file.name}",
-            value=file.name.rsplit(".", 1)[0],
-            key=file.name
+            value=Path(file.name).stem,
+            key=file.file_id
         )
 
 # -------- Send Button --------
@@ -184,32 +229,7 @@ if st.button("📤 Upload & Send to WhatsApp", type="primary", use_container_wid
     if not uploaded_files:
         st.error("⚠️ Please select at least one file")
     else:
-        try:
-            for uploaded_file in uploaded_files:
-                file_bytes = uploaded_file.read()
-                filtered_df = process_excel(file_bytes, WANTED_NORM)
-
-                output = io.BytesIO()
-                filtered_df.to_excel(output, index=False, engine="openpyxl")
-                processed_bytes = output.getvalue()
-
-                base_name = rename_map.get(uploaded_file.name, uploaded_file.name)
-                final_filename = base_name + ".xlsx"
-
-                with st.spinner(f"Sending {final_filename}..."):
-                    send_to_whatsapp(
-                                processed_bytes,
-                                final_filename,
-                                selected_sender
-                            )
-
-                st.success(
-                f"✅ Sent: {final_filename} → {selected_sender['label']}"
-                )
-                time.sleep(7)
-
-        except Exception as e:
-            st.error(f"❌ Error: {str(e)}")
+        send_files(uploaded_files, new_names, WANTED_NORM, selected_sender)
 
 st.markdown("---")
 st.markdown("Built with Streamlit • Powered by WasenderAPI")

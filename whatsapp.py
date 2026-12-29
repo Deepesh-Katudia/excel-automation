@@ -24,13 +24,17 @@ def send_to_whatsapp(file_bytes: bytes, filename: str, sender: dict) -> dict:
     if upload_response.status_code >= 300:
         raise RuntimeError(f"Upload failed: {upload_response.text}")
 
+    document_url = upload_response.json().get("publicUrl")
+    if not document_url:
+        raise RuntimeError("Upload failed: WasenderAPI returned no file link")
+
     send_response = requests.post(
         f"{API_BASE}/send-message",
         headers=headers,
         json={
             "sessionId": sender["session_id"],
             "to": sender["wa_to"],
-            "documentUrl": upload_response.json().get("publicUrl"),
+            "documentUrl": document_url,
             "fileName": filename,
         },
         timeout=TIMEOUT_SECONDS,
