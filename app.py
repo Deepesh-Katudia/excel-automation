@@ -2,14 +2,12 @@ import streamlit as st
 import os
 import io
 import pandas as pd
-import requests
-import re
-import unicodedata
-import base64
 import time
 import boto3
-import json
 from botocore.exceptions import ClientError
+
+from column_filter import filter_columns, norm
+from whatsapp import send_to_whatsapp
 
 # =========================
 # AWS DynamoDB Setup
@@ -58,21 +56,6 @@ if not WASENDER_SENDERS:
 # =========================
 # Helpers
 # =========================
-def norm(s: str) -> str:
-    s = unicodedata.normalize("NFKC", str(s or "")).strip()
-
-    # Exclude columns starting with special chars
-    if not re.match(r"^[A-Za-z0-9]", s):
-        return ""
-
-    s = s.replace("\u00a0", " ")
-    s = s.lower()
-    s = re.sub(r"[\s._\-]+", " ", s)
-    s = re.sub(r"[^a-z0-9 ]+", "", s)
-    s = re.sub(r"\s+", " ", s)
-    return s
-
-
 def load_allowed_columns():
     try:
         resp = table.get_item(Key={"type": "columns"})
@@ -104,72 +87,7 @@ def process_excel(file_bytes: bytes, wanted_norm: list[str], file_ext: str) -> p
 
     df = df.fillna("")
 
-    best_idx = -1
-    best_score = -1
-
-    for i in range(min(300, len(df))):
-        vals = [str(v) for v in df.iloc[i].tolist()]
-        score = sum(1 for v in vals if norm(v) in wanted_norm)
-        if score > best_score:
-            best_idx, best_score = i, score
-
-    if best_idx < 0:
-        raise ValueError("Could not find header row matching allow-list")
-
-    header_vals = [str(v) for v in df.iloc[best_idx].tolist()]
-    body = df.iloc[best_idx + 1 :].reset_index(drop=True)
-    body.columns = header_vals
-
-    nm = {c: norm(c) for c in body.columns}
-    keep = [c for c in body.columns if nm[c] in wanted_norm]
-
-    if not keep:
-        raise ValueError("No matching columns found")
-
-    return body[keep]
-
-# =========================
-# WhatsApp Sender
-# =========================
-def send_to_whatsapp(file_bytes: bytes, filename: str, sender: dict) -> dict:
-    base64_data = base64.b64encode(file_bytes).decode("utf-8")
-    mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    data_url = f"data:{mime_type};base64,{base64_data}"
-
-    headers = {
-        "Authorization": f"Bearer {sender['api_key']}",
-        "Content-Type": "application/json",
-    }
-
-    upload_response = requests.post(
-        "https://www.wasenderapi.com/api/upload",
-        headers=headers,
-        json={"base64": data_url},
-        timeout=60,
-    )
-
-    if upload_response.status_code >= 300:
-        raise Exception(f"Upload failed: {upload_response.text}")
-
-    temp_url = upload_response.json().get("publicUrl")
-
-    send_response = requests.post(
-        "https://www.wasenderapi.com/api/send-message",
-        headers=headers,
-        json={
-            "sessionId": sender["session_id"],
-            "to": sender["wa_to"],
-            "documentUrl": temp_url,
-            "fileName": filename,
-        },
-        timeout=60,
-    )
-
-    if send_response.status_code >= 300:
-        raise Exception(f"Send failed: {send_response.text}")
-
-    return send_response.json()
-
+    return filter_columns(df, wanted_norm)
 
 # =========================
 # UI
