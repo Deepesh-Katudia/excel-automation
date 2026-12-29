@@ -2,34 +2,52 @@
 import csv
 import io
 from collections import Counter
+from itertools import islice
 
 import pandas as pd
 from lxml import etree, html
 
 DELIMITERS = (",", "\t", ";", "|")
+PROSE_DELIMITERS = (";", "|")
 DELIMITER_SAMPLE_ROWS = 300
 SS = "{urn:schemas-microsoft-com:office:spreadsheet}"
 MAX_EXCEL_COLUMNS = 16384
+LINE_BREAK_TAGS = {"br", "p", "div", "li"}
+SKIPPED_TAGS = {"table", "style", "script"}  # nested tables are read as tables themselves
+
+# The default limit rejects files where one stray quote makes a very long field
+csv.field_size_limit(2**31 - 1)
 
 
 def parse_delimited(text: str) -> pd.DataFrame:
     delimiter = _detect_delimiter(text)
-    width = max(len(row) for row in csv.reader(io.StringIO(text), delimiter=delimiter))
+    width = max(len(row) for row in _split_rows(text, delimiter))
     return pd.read_csv(
         io.StringIO(text), sep=delimiter, dtype=str, header=None, names=range(width)
     )
 
 
+def _split_rows(text: str, delimiter: str):
+    # newline=None also accepts the bare carriage returns of old Mac exports
+    return csv.reader(io.StringIO(text, newline=None), delimiter=delimiter)
+
+
 def _detect_delimiter(text: str) -> str:
     """Pick the delimiter that splits the most rows into the same number of fields."""
+    return max(DELIMITERS, key=lambda delimiter: _consistency(text, delimiter))
 
-    def consistency(delimiter: str) -> tuple[int, int]:
-        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-        sample = (row for _, row in zip(range(DELIMITER_SAMPLE_ROWS), reader))
-        widths = Counter(len(row) for row in sample if len(row) > 1)
-        return max(((count, width) for width, count in widths.items()), default=(0, 0))
 
-    return max(DELIMITERS, key=consistency)
+def _consistency(text: str, delimiter: str) -> tuple[int, int]:
+    """Return (rows sharing the most common width, that width), or (0, 0) if unsuitable."""
+    sample = [row for row in islice(_split_rows(text, delimiter), DELIMITER_SAMPLE_ROWS) if row]
+    widths = Counter(len(row) for row in sample if len(row) > 1)
+    count, width = max(((count, width) for width, count in widths.items()), default=(0, 0))
+
+    # "red; blue" under a one-word heading is prose, not two columns
+    splits_first_row = bool(sample) and len(sample[0]) > 1
+    if delimiter in PROSE_DELIMITERS and not splits_first_row and width < 3:
+        return 0, 0
+    return count, width
 
 
 def parse_html(text: str) -> pd.DataFrame:
@@ -43,11 +61,15 @@ def parse_html(text: str) -> pd.DataFrame:
 def _html_table_rows(table) -> list[dict[int, str]]:
     rows = []
     blocked: dict[int, int] = {}  # column -> rows still covered by a rowspan above
-    for tr in table.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
+    # Exports often wrap rows or cells in stray tags, so match on the nearest table and row
+    table_depth = _depth(table, "table") + 1
+    for tr in table.xpath(".//tr[count(ancestor::table) = $depth]", depth=table_depth):
         cells: dict[int, str] = {}
         still_blocked = {col: left - 1 for col, left in blocked.items() if left > 1}
         column = 0
-        for cell in tr.xpath("./td | ./th"):
+        row_depth = _depth(tr, "tr") + 1
+        cell_query = ".//*[self::td or self::th][count(ancestor::tr) = $depth]"
+        for cell in tr.xpath(cell_query, depth=row_depth):
             while column in blocked:
                 column += 1
             cells[column] = _html_cell_text(cell)
@@ -62,13 +84,24 @@ def _html_table_rows(table) -> list[dict[int, str]]:
 
 
 def _html_cell_text(cell) -> str:
-    """Text of a cell, leaving out nested tables because they are read as tables themselves."""
-    parts = cell.xpath(".//text()[count(ancestor::table) = $depth]", depth=_table_depth(cell))
-    return " ".join(" ".join(parts).split())
+    return " ".join("".join(_text_parts(cell)).split())
 
 
-def _table_depth(cell) -> int:
-    return sum(1 for _ in cell.iterancestors("table"))
+def _text_parts(node):
+    yield node.text or ""
+    for child in node:
+        is_break = child.tag in LINE_BREAK_TAGS
+        if is_break:
+            yield " "
+        if isinstance(child.tag, str) and child.tag not in SKIPPED_TAGS:  # comments have no str tag
+            yield from _text_parts(child)
+        if is_break:
+            yield " "
+        yield child.tail or ""
+
+
+def _depth(node, tag: str) -> int:
+    return sum(1 for _ in node.iterancestors(tag))
 
 
 def _span(cell, attribute: str) -> int:

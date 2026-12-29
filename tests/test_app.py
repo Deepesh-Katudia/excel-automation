@@ -84,3 +84,9 @@ def test_adding_a_column_saves_it(app, table):
     app.text_input[0].set_value("REMARKS, name").run()
     next(b for b in app.button if "Add" in b.label).click().run()
     assert table.columns == ["DATE", "NAME", "QTY", "REMARKS"]
+
+
+def test_text_starting_with_equals_is_not_sent_as_a_formula(app, wasender):
+    link = '=HYPERLINK("http://example.invalid")'
+    upload_and_send(app, ("a.xls", make_text([["NAME", "QTY"], [link, "1"]], sep="\t")))
+    assert wasender.sent[0]["frame"].iloc[0, 0] == link

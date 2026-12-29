@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import boto3
+import pandas as pd
 import streamlit as st
 from botocore.exceptions import ClientError
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -97,8 +98,18 @@ def process_excel(file_bytes: bytes, wanted_norm: list[str]) -> bytes:
     cleaned.columns = [remove_illegal_characters(name) for name in filtered.columns]
 
     output = io.BytesIO()
-    cleaned.to_excel(output, index=False, engine="openpyxl")
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        cleaned.to_excel(writer, index=False)
+        keep_text_as_text(writer.book.active)
     return output.getvalue()
+
+
+def keep_text_as_text(sheet):
+    """Stop text such as "=== Total" or "=HYPERLINK(...)" from becoming a live formula."""
+    for row in sheet.iter_rows():
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
 
 
 def remove_illegal_characters(value: str) -> str:
