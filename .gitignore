@@ -1,3 +1,7 @@
 .env
 test_local_convert.py
 test_data/
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
